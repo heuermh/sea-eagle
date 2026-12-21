@@ -26,8 +26,10 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Timestamp;
 import java.sql.Types;
 
+import java.util.Base64;
 import java.util.Iterator;
 import java.util.List;
 
@@ -186,6 +188,23 @@ class ParquetFormat extends ResultsProcessor {
         return false;
     }
 
+    // Athena returns all values as strings; DuckDB needs typed values for date, timestamp and binary columns
+    static Object convertValue(final String columnType, final String value) {
+        if (value == null) {
+            return null;
+        }
+        switch (columnType) {
+            case "date":
+                return value.isEmpty() ? null : java.sql.Date.valueOf(value);
+            case "timestamp":
+                return value.isEmpty() ? null : Timestamp.valueOf(value);
+            case "binary":
+                return value.isEmpty() ? new byte[0] : Base64.getDecoder().decode(value);
+            default:
+                return value;
+        }
+    }
+
     @Override
     void rows(final List<ColumnInfo> columns, final List<Row> rows) throws IOException {
         for (Row row : rows) {
@@ -196,7 +215,14 @@ class ParquetFormat extends ResultsProcessor {
                         Datum datum = row.data().get(i);
                         ColumnInfo columnInfo = columns.get(i);
                         String columnType = columnInfo.type();
-                        insertStatement.setObject(i + 1, datum.varCharValue(), TYPES.get(columnType));
+                        Object value = convertValue(columnType, datum.varCharValue());
+                        if ("date".equals(columnType) || "binary".equals(columnType)) {
+                            // DuckDB JDBC does not accept a target type for DATE or VARBINARY values
+                            insertStatement.setObject(i + 1, value);
+                        }
+                        else {
+                            insertStatement.setObject(i + 1, value, TYPES.get(columnType));
+                        }
                     }
                     insertStatement.executeUpdate();
                 }
